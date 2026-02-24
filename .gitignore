@@ -1,0 +1,22 @@
+# Go binaries
+*.exe
+*.exe~
+*.dll
+*.so
+*.dylib
+
+# Test binaries
+*.test
+
+# Coverage reports
+*.out
+cover.out
+coverage.out
+
+# Bench/test artifacts
+*.prof
+
+# IDE / OS
+.DS_Store
+.idea/
+.vscode/
