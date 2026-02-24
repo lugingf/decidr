@@ -1,7 +1,9 @@
 package decidr_test
 
 import (
+	"bytes"
 	"fmt"
+	"log/slog"
 	"strings"
 
 	"github.com/lugingf/decidr"
@@ -180,4 +182,35 @@ func ExampleParseConditionString_buildRulesForEngine() {
 	fmt.Printf("rule=%s decision=%s\n", match.Rule.ID, match.Rule.Payload["decision"])
 	// Output:
 	// rule=allow-mobile decision=allow
+}
+
+func ExampleNewEngine_withLogger() {
+	rules := []decidr.Rule{
+		{
+			ID:       "allow",
+			Priority: 1,
+			Condition: decidr.RawCondition{
+				Operator: decidr.OperatorAlways,
+			},
+		},
+	}
+
+	var logs bytes.Buffer
+	logger := slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{
+		Level: slog.LevelDebug,
+	}))
+
+	engine, err := decidr.NewEngine(rules, decidr.WithLogger(logger))
+	if err != nil {
+		panic(err)
+	}
+
+	_, _ = engine.EvaluateFirst(decidr.Context{})
+
+	// Demonstrate that debug logging emits build and evaluation events.
+	fmt.Println(strings.Contains(logs.String(), "building engine"))
+	fmt.Println(strings.Contains(logs.String(), "evaluate first matched"))
+	// Output:
+	// true
+	// true
 }

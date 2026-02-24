@@ -63,6 +63,27 @@ func main() {
 }
 ```
 
+## Debug Logging with `slog`
+
+You can pass a custom logger from outside and control verbosity with handler level/options.
+
+```go
+var buf bytes.Buffer
+logger := slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{
+	Level: slog.LevelDebug,
+}))
+
+engine, err := decidr.NewEngine(rules, decidr.WithLogger(logger))
+if err != nil {
+	panic(err)
+}
+
+_, _ = engine.EvaluateFirst(decidr.Context{"source": "intune"})
+fmt.Println(buf.String()) // debug trace for build/evaluation
+```
+
+If `WithLogger` is not provided, `decidr` uses a no-op logger by default.
+
 ## Rule Structure
 
 ```go

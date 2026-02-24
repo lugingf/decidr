@@ -2,25 +2,37 @@ package decidr
 
 import (
 	"fmt"
+	"io"
+	"log/slog"
 	"sort"
 	"strings"
 )
 
 const (
+	// OperatorEquals checks whether a context field equals a string value.
 	OperatorEquals = "equals"
+	// OperatorExists checks whether a context field is present.
 	OperatorExists = "exists"
-	OperatorAND    = "and"
-	OperatorOR     = "or"
-	OperatorNOT    = "not"
+	// OperatorAND evaluates to true when all nested conditions are true.
+	OperatorAND = "and"
+	// OperatorOR evaluates to true when at least one nested condition is true.
+	OperatorOR = "or"
+	// OperatorNOT negates a single nested condition.
+	OperatorNOT = "not"
+	// OperatorAlways always evaluates to true.
 	OperatorAlways = "always"
 )
 
 const (
+	// MaxConditionDepth limits recursion depth for validation, parsing, and compilation.
 	MaxConditionDepth = 128
 )
 
+// Context is an input document used for condition evaluation.
+// Keys are matched case-insensitively.
 type Context map[string]string
 
+// RawCondition is a JSON-friendly AST node of a boolean condition.
 type RawCondition struct {
 	Operator   string         `json:"operator"`
 	Field      string         `json:"field,omitempty"`
@@ -29,6 +41,7 @@ type RawCondition struct {
 	Condition  *RawCondition  `json:"condition,omitempty"`
 }
 
+// Rule describes one prioritized decision branch.
 type Rule struct {
 	ID        string            `json:"id,omitempty"`
 	Priority  int               `json:"priority"`
@@ -36,18 +49,22 @@ type Rule struct {
 	Payload   map[string]string `json:"payload,omitempty"`
 }
 
+// Condition is a compiled evaluable condition tree.
 type Condition interface {
 	Eval(data Context) bool
 	String() string
 }
 
+// Match stores the matched rule and its original index in the input slice.
 type Match struct {
 	Rule  Rule
 	Index int
 }
 
+// Engine stores compiled rules and evaluates them against a Context.
 type Engine struct {
-	rules []compiledRule
+	rules  []compiledRule
+	logger *slog.Logger
 }
 
 type compiledRule struct {
@@ -56,15 +73,45 @@ type compiledRule struct {
 	index int
 }
 
-func NewEngine(rules []Rule) (*Engine, error) {
+// Option configures Engine construction behavior.
+type Option func(*engineOptions)
+
+type engineOptions struct {
+	logger *slog.Logger
+}
+
+// WithLogger injects an external slog logger.
+// If not provided, Engine uses a no-op logger.
+func WithLogger(logger *slog.Logger) Option {
+	return func(opts *engineOptions) {
+		if logger != nil {
+			opts.logger = logger
+		}
+	}
+}
+
+// NewEngine validates and compiles rules, then sorts them by ascending priority.
+func NewEngine(rules []Rule, opts ...Option) (*Engine, error) {
+	options := engineOptions{
+		logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
+	}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(&options)
+		}
+	}
+
 	compiled := make([]compiledRule, 0, len(rules))
+	options.logger.Debug("building engine", "rules_count", len(rules))
 	for i, rule := range rules {
 		if err := ValidateRule(rule); err != nil {
+			options.logger.Debug("rule validation failed", "rule_index", i, "error", err)
 			return nil, fmt.Errorf("rule[%d]: %w", i, err)
 		}
 
 		cond, err := compileCondition(rule.Condition)
 		if err != nil {
+			options.logger.Debug("rule compile failed", "rule_index", i, "error", err)
 			return nil, fmt.Errorf("rule[%d]: %w", i, err)
 		}
 
@@ -84,12 +131,16 @@ func NewEngine(rules []Rule) (*Engine, error) {
 		return compiled[i].rule.Priority < compiled[j].rule.Priority
 	})
 
-	return &Engine{rules: compiled}, nil
+	options.logger.Debug("engine built", "rules_count", len(compiled))
+	return &Engine{rules: compiled, logger: options.logger}, nil
 }
 
+// EvaluateFirst returns the first matched rule by priority order.
 func (e *Engine) EvaluateFirst(data Context) (Match, bool) {
+	e.logger.Debug("evaluate first started", "rules_count", len(e.rules))
 	for _, rule := range e.rules {
 		if rule.cond.Eval(data) {
+			e.logger.Debug("evaluate first matched", "rule_id", rule.rule.ID, "rule_index", rule.index, "priority", rule.rule.Priority)
 			return Match{
 				Rule: Rule{
 					ID:        rule.rule.ID,
@@ -102,20 +153,27 @@ func (e *Engine) EvaluateFirst(data Context) (Match, bool) {
 		}
 	}
 
+	e.logger.Debug("evaluate first no match")
 	return Match{}, false
 }
 
+// EvaluateFirstIndex returns the original index of the first matched rule.
+// This method avoids returning rule payload copies and is intended for hot paths.
 func (e *Engine) EvaluateFirstIndex(data Context) (int, bool) {
 	for _, rule := range e.rules {
 		if rule.cond.Eval(data) {
+			e.logger.Debug("evaluate first index matched", "rule_id", rule.rule.ID, "rule_index", rule.index, "priority", rule.rule.Priority)
 			return rule.index, true
 		}
 	}
 
+	e.logger.Debug("evaluate first index no match")
 	return 0, false
 }
 
+// EvaluateAll returns all matched rules in priority order.
 func (e *Engine) EvaluateAll(data Context) []Match {
+	e.logger.Debug("evaluate all started", "rules_count", len(e.rules))
 	out := make([]Match, 0, len(e.rules))
 	for _, rule := range e.rules {
 		if rule.cond.Eval(data) {
@@ -131,10 +189,14 @@ func (e *Engine) EvaluateAll(data Context) []Match {
 		}
 	}
 
+	e.logger.Debug("evaluate all finished", "matches_count", len(out))
 	return out
 }
 
+// EvaluateAllIndexes appends original indexes of matched rules into dst and returns dst[:n].
+// This method is allocation-friendly when dst has enough capacity.
 func (e *Engine) EvaluateAllIndexes(data Context, dst []int) []int {
+	e.logger.Debug("evaluate all indexes started", "rules_count", len(e.rules), "dst_cap", cap(dst))
 	out := dst[:0]
 	for _, rule := range e.rules {
 		if rule.cond.Eval(data) {
@@ -142,9 +204,11 @@ func (e *Engine) EvaluateAllIndexes(data Context, dst []int) []int {
 		}
 	}
 
+	e.logger.Debug("evaluate all indexes finished", "matches_count", len(out))
 	return out
 }
 
+// EvaluateCondition validates, compiles, and evaluates a single raw condition.
 func EvaluateCondition(condition RawCondition, data Context) (bool, error) {
 	compiled, err := CompileCondition(condition)
 	if err != nil {
@@ -154,10 +218,12 @@ func EvaluateCondition(condition RawCondition, data Context) (bool, error) {
 	return compiled.Eval(data), nil
 }
 
+// ValidateRule validates rule condition syntax and structure.
 func ValidateRule(rule Rule) error {
 	return validateConditionAtDepth(rule.Condition, 1)
 }
 
+// ValidateCondition validates raw condition syntax and structure.
 func ValidateCondition(condition RawCondition) error {
 	return validateConditionAtDepth(condition, 1)
 }
@@ -226,6 +292,7 @@ func validateConditionAtDepth(condition RawCondition, depth int) error {
 	}
 }
 
+// CompileCondition validates and compiles a raw condition to executable form.
 func CompileCondition(condition RawCondition) (Condition, error) {
 	if err := ValidateCondition(condition); err != nil {
 		return nil, err

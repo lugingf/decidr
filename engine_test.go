@@ -1,6 +1,8 @@
 package decidr
 
 import (
+	"bytes"
+	"log/slog"
 	"strings"
 	"testing"
 )
@@ -303,6 +305,39 @@ func TestEngine_ConditionImmutability(t *testing.T) {
 	}
 	if match2.Rule.Condition.Conditions[0].Value != "acme" {
 		t.Fatalf("engine condition was mutated via returned match: got %q", match2.Rule.Condition.Conditions[0].Value)
+	}
+}
+
+func TestEngine_WithLogger_DebugEvents(t *testing.T) {
+	var buf bytes.Buffer
+	logger := slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug}))
+
+	engine, err := NewEngine([]Rule{
+		{
+			ID:       "rule",
+			Priority: 1,
+			Condition: RawCondition{
+				Operator: OperatorEquals,
+				Field:    "source",
+				Value:    "intune",
+			},
+		},
+	}, WithLogger(logger))
+	if err != nil {
+		t.Fatalf("unexpected NewEngine error: %v", err)
+	}
+
+	_, ok := engine.EvaluateFirst(Context{"source": "intune"})
+	if !ok {
+		t.Fatal("expected match")
+	}
+
+	logs := buf.String()
+	if !strings.Contains(logs, "building engine") {
+		t.Fatalf("expected build log, got: %s", logs)
+	}
+	if !strings.Contains(logs, "evaluate first matched") {
+		t.Fatalf("expected evaluate log, got: %s", logs)
 	}
 }
 

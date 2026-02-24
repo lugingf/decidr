@@ -29,6 +29,8 @@ const (
 	tokenALWAYS = "ALWAYS"
 )
 
+// ParseConditionString parses a textual boolean expression into RawCondition.
+// Supported syntax includes AND/OR/NOT, ALWAYS, EXISTS(field), parentheses, and ==.
 func ParseConditionString(input string) (RawCondition, error) {
 	toks, err := tokenize(input)
 	if err != nil {
